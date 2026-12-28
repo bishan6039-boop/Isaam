@@ -33,11 +33,11 @@ jobs:
             namespace 'com.ishaam.expense'
             compileSdk 35
             defaultConfig {
-              applicationId 'com.ishaam.expense'
+              applicationId (project.hasProperty('sideBySide') ? 'com.ishaam.expense.eternity' : 'com.ishaam.expense')
               minSdk 26
               targetSdk 34
-              versionCode 10
-              versionName '10.0'
+              versionCode 11
+              versionName '10.1'
             }
           }
           dependencies { implementation 'androidx.core:core:1.13.1' }
@@ -54,9 +54,9 @@ jobs:
             <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
             <uses-permission android:name="android.permission.USE_FINGERPRINT"/>
             <application android:label="ISHAAM Eternity" android:icon="@drawable/logo" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false">
-              <provider android:name="androidx.core.content.FileProvider" android:authorities="com.ishaam.expense.receipts" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/receipt_paths"/></provider>
-              <receiver android:name=".DailyReminder" android:exported="false"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter></receiver>
-              <activity android:name=".MainActivity" android:exported="true">
+              <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.receipts" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/receipt_paths"/></provider>
+              <receiver android:name="com.ishaam.expense.DailyReminder" android:exported="false"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter></receiver>
+              <activity android:name="com.ishaam.expense.MainActivity" android:exported="true">
                 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
               </activity>
             </application>
@@ -184,7 +184,7 @@ jobs:
                     try{
                       File dir=new File(getCacheDir(),"receipts");dir.mkdirs();
                       cameraFile=File.createTempFile("receipt-", ".jpg",dir);
-                      cameraUri=FileProvider.getUriForFile(MainActivity.this,"com.ishaam.expense.receipts",cameraFile);
+                      cameraUri=FileProvider.getUriForFile(MainActivity.this,getPackageName()+".receipts",cameraFile);
                       Intent camera=new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
                       camera.putExtra(MediaStore.EXTRA_OUTPUT,cameraUri);
                       camera.setClipData(ClipData.newRawUri("receipt",cameraUri));
@@ -398,6 +398,21 @@ jobs:
         run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: ISHAAM-Eternity-V10-Android
+          name: ISHAAM-Eternity-V10.1-Standard
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Build independent installation APK
+        run: |
+          sed -i 's/android:label="ISHAAM Eternity"/android:label="ISHAAM Eternity Independent"/' app/src/main/AndroidManifest.xml
+          gradle --no-daemon :app:assembleDebug -PsideBySide=true
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/ISHAAM-Eternity-Independent.apk
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BT=$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$BT/aapt" dump badging dist/ISHAAM-Eternity-Independent.apk | grep "package: name='com.ishaam.expense.eternity'"
+          "$BT/apksigner" verify --verbose dist/ISHAAM-Eternity-Independent.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ISHAAM-Eternity-Independent-V10.1
+          path: dist/ISHAAM-Eternity-Independent.apk
           if-no-files-found: error
