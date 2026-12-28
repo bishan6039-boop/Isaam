@@ -33,11 +33,11 @@ jobs:
             namespace 'com.ishaam.expense'
             compileSdk 35
             defaultConfig {
-              applicationId (project.hasProperty('sideBySide') ? 'com.ishaam.expense.eternity' : 'com.ishaam.expense')
+              applicationId (project.hasProperty('recoveryInstall') ? 'com.ishaam.expense.recovery.v102' : (project.hasProperty('sideBySide') ? 'com.ishaam.expense.eternity' : 'com.ishaam.expense'))
               minSdk 26
               targetSdk 34
-              versionCode 11
-              versionName '10.1'
+              versionCode (project.hasProperty('recoveryInstall') ? 12 : 11)
+              versionName (project.hasProperty('recoveryInstall') ? '10.2' : '10.1')
             }
           }
           dependencies { implementation 'androidx.core:core:1.13.1' }
@@ -416,3 +416,42 @@ jobs:
           name: ISHAAM-Eternity-Independent-V10.1
           path: dist/ISHAAM-Eternity-Independent.apk
           if-no-files-found: error
+      - name: Build clean non-debug recovery APK
+        run: |
+          set -euo pipefail
+          sed -i 's/android:label="ISHAAM Eternity Independent"/android:label="ISHAAM Eternity Recovery"/' app/src/main/AndroidManifest.xml
+          gradle --no-daemon :app:assembleRelease -PrecoveryInstall=true
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BT=$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          KS="$RUNNER_TEMP/ishaam-recovery.jks"
+          export KS_PASS="$(openssl rand -hex 24)"
+          keytool -genkeypair -keystore "$KS" -storepass "$KS_PASS" -keypass "$KS_PASS" -alias recovery -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Ishaam Eternity Recovery"
+          "$BT/zipalign" -P 16 -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/recovery-aligned.apk"
+          "$BT/apksigner" sign --ks "$KS" --ks-pass env:KS_PASS --key-pass env:KS_PASS --ks-key-alias recovery --v2-signing-enabled true --v3-signing-enabled true --out dist/ISHAAM-Eternity-Recovery-V10.2.apk "$RUNNER_TEMP/recovery-aligned.apk"
+          "$BT/apksigner" verify --verbose --print-certs dist/ISHAAM-Eternity-Recovery-V10.2.apk
+          "$BT/zipalign" -c -P 16 4 dist/ISHAAM-Eternity-Recovery-V10.2.apk
+          "$BT/aapt" dump badging dist/ISHAAM-Eternity-Recovery-V10.2.apk | tee "$RUNNER_TEMP/recovery-badging.txt"
+          grep "package: name='com.ishaam.expense.recovery.v102'" "$RUNNER_TEMP/recovery-badging.txt"
+          if grep -q 'application-debuggable' "$RUNNER_TEMP/recovery-badging.txt"; then exit 1; fi
+          rm -f "$KS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ISHAAM-Eternity-Recovery-V10.2
+          path: dist/ISHAAM-Eternity-Recovery-V10.2.apk
+          if-no-files-found: error
+      - name: Enable KVM for emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test actual installation on Android 16
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          script: |
+            adb install dist/ISHAAM-Eternity-Recovery-V10.2.apk
+            adb shell pm path com.ishaam.expense.recovery.v102
+            adb shell am start -W -n com.ishaam.expense.recovery.v102/com.ishaam.expense.MainActivity
+            adb shell pidof com.ishaam.expense.recovery.v102
