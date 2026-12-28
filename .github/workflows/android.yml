@@ -33,11 +33,11 @@ jobs:
             namespace 'com.ishaam.expense'
             compileSdk 35
             defaultConfig {
-              applicationId (project.hasProperty('recoveryInstall') ? 'com.ishaam.expense.zenith.v110' : (project.hasProperty('sideBySide') ? 'com.ishaam.expense.eternity' : 'com.ishaam.expense'))
+              applicationId (project.hasProperty('recoveryInstall') ? 'com.ishaam.expense.zenith.v111' : (project.hasProperty('sideBySide') ? 'com.ishaam.expense.eternity' : 'com.ishaam.expense'))
               minSdk 26
               targetSdk 34
-              versionCode (project.hasProperty('recoveryInstall') ? 13 : 11)
-              versionName (project.hasProperty('recoveryInstall') ? '11.0' : '10.1')
+              versionCode (project.hasProperty('recoveryInstall') ? 14 : 11)
+              versionName (project.hasProperty('recoveryInstall') ? '11.1' : '10.1')
             }
           }
           dependencies { implementation 'androidx.core:core:1.13.1' }
@@ -407,7 +407,14 @@ jobs:
           assert.strictEqual(billRows.length,3);
           assert.strictEqual(billRows[1].date,'2026-02-28');
           assert.strictEqual(billRows[2].date,'2026-03-31');
-          console.log('Zenith financial model tests passed');
+          const mib=extract('mibTotals');
+          const ma={id:'mib',opening:100000,date:'2026-12-01'};
+          const me=[{account:'mib',date:'2026-12-02',kind:'deposit',amount:20000},{account:'mib',date:'2026-12-03',kind:'withdrawal',amount:5000},{account:'mib',date:'2026-12-04',kind:'profit',amount:1000},{account:'other',date:'2026-12-04',kind:'deposit',amount:999999}];
+          assert.strictEqual(mib(ma,me,'2026-12-01','2026-12-31').balance,116000);
+          assert.strictEqual(mib(ma,me,'2026-12-03','2026-12-31').opening,120000);
+          assert.strictEqual(mib(ma,me,'2026-11-01','2026-12-31').periodOpening,100000);
+          assert.strictEqual(mib(ma,me,'2026-11-01','2026-11-30').balance,0);
+          console.log('Zenith and Islamic Bank savings model tests passed');
           NODE
       - name: Compile and sign debug APK
         run: gradle --no-daemon :app:assembleDebug
@@ -442,17 +449,17 @@ jobs:
           export KS_PASS="$(openssl rand -hex 24)"
           keytool -genkeypair -keystore "$KS" -storepass "$KS_PASS" -keypass "$KS_PASS" -alias recovery -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Ishaam Eternity Zenith"
           "$BT/zipalign" -P 16 -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/recovery-aligned.apk"
-          "$BT/apksigner" sign --ks "$KS" --ks-pass env:KS_PASS --key-pass env:KS_PASS --ks-key-alias recovery --v2-signing-enabled true --v3-signing-enabled true --out dist/ISHAAM-Eternity-Zenith-V11.0.apk "$RUNNER_TEMP/recovery-aligned.apk"
-          "$BT/apksigner" verify --verbose --print-certs dist/ISHAAM-Eternity-Zenith-V11.0.apk
-          "$BT/zipalign" -c -P 16 4 dist/ISHAAM-Eternity-Zenith-V11.0.apk
-          "$BT/aapt" dump badging dist/ISHAAM-Eternity-Zenith-V11.0.apk | tee "$RUNNER_TEMP/recovery-badging.txt"
-          grep "package: name='com.ishaam.expense.zenith.v110'" "$RUNNER_TEMP/recovery-badging.txt"
+          "$BT/apksigner" sign --ks "$KS" --ks-pass env:KS_PASS --key-pass env:KS_PASS --ks-key-alias recovery --v2-signing-enabled true --v3-signing-enabled true --out dist/ISHAAM-Eternity-Zenith-V11.1.apk "$RUNNER_TEMP/recovery-aligned.apk"
+          "$BT/apksigner" verify --verbose --print-certs dist/ISHAAM-Eternity-Zenith-V11.1.apk
+          "$BT/zipalign" -c -P 16 4 dist/ISHAAM-Eternity-Zenith-V11.1.apk
+          "$BT/aapt" dump badging dist/ISHAAM-Eternity-Zenith-V11.1.apk | tee "$RUNNER_TEMP/recovery-badging.txt"
+          grep "package: name='com.ishaam.expense.zenith.v111'" "$RUNNER_TEMP/recovery-badging.txt"
           if grep -q 'application-debuggable' "$RUNNER_TEMP/recovery-badging.txt"; then exit 1; fi
           rm -f "$KS"
       - uses: actions/upload-artifact@v4
         with:
-          name: ISHAAM-Eternity-Zenith-V11.0
-          path: dist/ISHAAM-Eternity-Zenith-V11.0.apk
+          name: ISHAAM-Eternity-Zenith-V11.1
+          path: dist/ISHAAM-Eternity-Zenith-V11.1.apk
           if-no-files-found: error
       - name: Enable KVM for emulator
         run: |
@@ -466,7 +473,7 @@ jobs:
           target: google_apis
           arch: x86_64
           script: |
-            adb install dist/ISHAAM-Eternity-Zenith-V11.0.apk
-            adb shell pm path com.ishaam.expense.zenith.v110
-            adb shell am start -W -n com.ishaam.expense.zenith.v110/com.ishaam.expense.MainActivity
-            adb shell pidof com.ishaam.expense.zenith.v110
+            adb install dist/ISHAAM-Eternity-Zenith-V11.1.apk
+            adb shell pm path com.ishaam.expense.zenith.v111
+            adb shell am start -W -n com.ishaam.expense.zenith.v111/com.ishaam.expense.MainActivity
+            adb shell pidof com.ishaam.expense.zenith.v111
