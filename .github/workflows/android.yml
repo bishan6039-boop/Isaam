@@ -36,8 +36,8 @@ jobs:
               applicationId 'com.ishaam.expense'
               minSdk 26
               targetSdk 34
-              versionCode 3
-              versionName '3.0'
+              versionCode 4
+              versionName '4.0'
             }
           }
           dependencies { implementation 'androidx.core:core:1.13.1' }
@@ -51,7 +51,7 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
             <uses-permission android:name="android.permission.USE_FINGERPRINT"/>
-            <application android:label="ISHAAM Expense" android:icon="@drawable/logo" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false">
+            <application android:label="ISHAAM Atelier" android:icon="@drawable/logo" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false">
               <provider android:name="androidx.core.content.FileProvider" android:authorities="com.ishaam.expense.receipts" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/receipt_paths"/></provider>
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
@@ -61,8 +61,8 @@ jobs:
           EOF
           cat > app/src/main/res/drawable/logo.xml <<'EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
-            <path android:fillColor="#15161A" android:pathData="M0,0H48V48H0Z"/>
-            <path android:fillColor="#E3323A" android:pathData="M12,9H36V15H27V33H36V39H12V33H21V15H12Z"/>
+            <path android:fillColor="#101617" android:pathData="M0,0H48V48H0Z"/>
+            <path android:fillColor="#E4C58B" android:pathData="M8,8H40V10H8Z M8,38H40V40H8Z M15,14H33V17H26V31H33V34H15V31H22V17H15Z"/>
           </vector>
           EOF
           cat > app/src/main/java/com/ishaam/expense/MainActivity.java <<'EOF'
@@ -131,15 +131,15 @@ jobs:
             void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
             @Override public void onCreate(Bundle b) {
               super.onCreate(b);
-              getWindow().setStatusBarColor(0xff101114);
-              getWindow().setNavigationBarColor(0xff101114);
+              getWindow().setStatusBarColor(0xff090b0c);
+              getWindow().setNavigationBarColor(0xff090b0c);
               File receipts=new File(getCacheDir(),"receipts");
               if(b==null&&receipts.exists()){File[] fs=receipts.listFiles();if(fs!=null)for(File f:fs)if(System.currentTimeMillis()-f.lastModified()>3600000)f.delete();}
-              FrameLayout root=new FrameLayout(this);root.setBackgroundColor(0xff111215);
+              FrameLayout root=new FrameLayout(this);root.setBackgroundColor(0xff090b0c);
               web=new WebView(this);root.addView(web,new FrameLayout.LayoutParams(-1,-1));
-              locked=new LinearLayout(this);locked.setOrientation(LinearLayout.VERTICAL);locked.setGravity(Gravity.CENTER);locked.setPadding(24,24,24,24);locked.setBackgroundColor(0xff111215);
-              TextView title=new TextView(this);title.setText("ISHAAM");title.setTextColor(0xfff5f5f5);title.setTextSize(32);title.setGravity(Gravity.CENTER);locked.addView(title);
-              TextView sub=new TextView(this);sub.setText("EXPENSE CONTROL / LOCKED");sub.setTextColor(0xffbbbbbb);sub.setGravity(Gravity.CENTER);locked.addView(sub);
+              locked=new LinearLayout(this);locked.setOrientation(LinearLayout.VERTICAL);locked.setGravity(Gravity.CENTER);locked.setPadding(24,24,24,24);locked.setBackgroundColor(0xff090b0c);
+              TextView title=new TextView(this);title.setText("ISHAAM");title.setTextColor(0xffe4c58b);title.setTextSize(32);title.setGravity(Gravity.CENTER);locked.addView(title);
+              TextView sub=new TextView(this);sub.setText("ATELIER / PRIVATE VAULT");sub.setTextColor(0xffbbbbbb);sub.setGravity(Gravity.CENTER);locked.addView(sub);
               Button unlock=new Button(this);unlock.setText("Unlock with device security");unlock.setOnClickListener(v->authenticate(()->{setGate(false);web.evaluateJavascript("refreshLock()",null);}));locked.addView(unlock);
               root.addView(locked,new FrameLayout.LayoutParams(-1,-1));
               setContentView(root);setGate(lockEnabled());
@@ -328,10 +328,25 @@ jobs:
             }
           }
           EOF
+      - name: Validate web application syntax and budget arithmetic
+        run: |
+          node <<'NODE'
+          const fs = require('fs'), vm = require('vm'), assert = require('assert');
+          const html = fs.readFileSync('index.html','utf8');
+          const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+          new vm.Script(script);
+          const budget = vm.runInNewContext('(' + script.match(/function atelierBudget[^\n]+/)[0] + ')');
+          assert.strictEqual(budget(10000,4000,3).daily,2000);
+          assert.strictEqual(budget(10000,11000,2).daily,0);
+          assert.strictEqual(budget(10000,11000,2).percent,100);
+          assert.strictEqual(budget(10000,4000,0).daily,null);
+          assert.strictEqual(budget(0,4000,2),null);
+          console.log('Atelier syntax and budget checks passed');
+          NODE
       - name: Compile and sign debug APK
         run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: ISHAAM-Expense-V3-Android
+          name: ISHAAM-Atelier-V4-Android
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
