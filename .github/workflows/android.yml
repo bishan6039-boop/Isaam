@@ -81,7 +81,7 @@ jobs:
               settings.setJavaScriptEnabled(true);
               settings.setDomStorageEnabled(true);
               settings.setAllowFileAccess(false);
-              settings.setAllowContentAccess(false);
+              settings.setAllowContentAccess(true);
               settings.setAllowFileAccessFromFileURLs(false);
               settings.setAllowUniversalAccessFromFileURLs(false);
               settings.setBlockNetworkLoads(true);
@@ -97,7 +97,8 @@ jobs:
                   if(picker!=null)picker.onReceiveValue(null);
                   picker=callback;
                   Intent intent=new Intent(Intent.ACTION_GET_CONTENT);
-                  intent.setType("*/*");
+                  String[] types=params.getAcceptTypes();
+                  intent.setType(types!=null&&types.length==1&&!types[0].isEmpty()&&!types[0].startsWith(".")?types[0]:"*/*");
                   intent.addCategory(Intent.CATEGORY_OPENABLE);
                   try{startActivityForResult(intent,21);}catch(Exception e){picker.onReceiveValue(null);picker=null;}
                   return true;
