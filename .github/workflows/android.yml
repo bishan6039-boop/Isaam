@@ -36,14 +36,23 @@ jobs:
               applicationId 'com.ishaam.expense'
               minSdk 26
               targetSdk 34
-              versionCode 1
-              versionName '1.0'
+              versionCode 2
+              versionName '2.0'
             }
           }
+          dependencies { implementation 'androidx.core:core:1.13.1' }
+          EOF
+          printf 'android.useAndroidX=true\n' > gradle.properties
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/receipt_paths.xml <<'EOF'
+          <paths xmlns:android="http://schemas.android.com/apk/res/android"><cache-path name="receipts" path="receipts/"/></paths>
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+            <uses-permission android:name="android.permission.USE_FINGERPRINT"/>
             <application android:label="ISHAAM Expense" android:icon="@drawable/logo" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false">
+              <provider android:name="androidx.core.content.FileProvider" android:authorities="com.ishaam.expense.receipts" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/receipt_paths"/></provider>
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
               </activity>
@@ -59,24 +68,65 @@ jobs:
           cat > app/src/main/java/com/ishaam/expense/MainActivity.java <<'EOF'
           package com.ishaam.expense;
           import android.app.Activity;
-          import android.os.Bundle;
+          import android.app.KeyguardManager;
+          import android.content.ClipData;
+          import android.content.Context;
           import android.content.Intent;
           import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Build;
+          import android.os.CancellationSignal;
+          import android.hardware.biometrics.BiometricPrompt;
+          import android.hardware.biometrics.BiometricManager;
+          import android.print.PrintManager;
+          import android.print.PrintAttributes;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.WindowManager;
           import android.webkit.*;
-          import android.widget.Toast;
+          import android.widget.*;
+          import androidx.core.content.FileProvider;
+          import java.io.File;
           import java.io.OutputStream;
           import java.nio.charset.StandardCharsets;
-
+          
           public class MainActivity extends Activity {
             WebView web;
+            LinearLayout locked;
             ValueCallback<Uri[]> picker;
-            String pendingText;
+            Uri cameraUri;
+            File cameraFile;
+            byte[] pendingBytes;
+            boolean authInProgress;
+            Runnable pendingAuth;
+            boolean unlocked;
+            CancellationSignal authCancel;
+            boolean lockEnabled(){return getPreferences(MODE_PRIVATE).getBoolean("lock",false);}
+            void setGate(boolean lock){
+              unlocked=!lock;
+              if(web==null||locked==null)return;
+              web.setVisibility(lock?View.INVISIBLE:View.VISIBLE);
+              locked.setVisibility(lock?View.VISIBLE:View.GONE);
+              if(lockEnabled())getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+              else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
+            void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
             @Override public void onCreate(Bundle b) {
               super.onCreate(b);
               getWindow().setStatusBarColor(0xff101114);
               getWindow().setNavigationBarColor(0xff101114);
-              web=new WebView(this);
-              setContentView(web);
+              File receipts=new File(getCacheDir(),"receipts");
+              if(b==null&&receipts.exists()){File[] fs=receipts.listFiles();if(fs!=null)for(File f:fs)if(System.currentTimeMillis()-f.lastModified()>3600000)f.delete();}
+              FrameLayout root=new FrameLayout(this);root.setBackgroundColor(0xff111215);
+              web=new WebView(this);root.addView(web,new FrameLayout.LayoutParams(-1,-1));
+              locked=new LinearLayout(this);locked.setOrientation(LinearLayout.VERTICAL);locked.setGravity(Gravity.CENTER);locked.setPadding(24,24,24,24);locked.setBackgroundColor(0xff111215);
+              TextView title=new TextView(this);title.setText("ISHAAM");title.setTextColor(0xfff5f5f5);title.setTextSize(32);title.setGravity(Gravity.CENTER);locked.addView(title);
+              TextView sub=new TextView(this);sub.setText("EXPENSE CONTROL / LOCKED");sub.setTextColor(0xffbbbbbb);sub.setGravity(Gravity.CENTER);locked.addView(sub);
+              Button unlock=new Button(this);unlock.setText("Unlock with device security");unlock.setOnClickListener(v->authenticate(()->{setGate(false);web.evaluateJavascript("refreshLock()",null);}));locked.addView(unlock);
+              root.addView(locked,new FrameLayout.LayoutParams(-1,-1));
+              setContentView(root);setGate(lockEnabled());
               WebSettings settings=web.getSettings();
               settings.setJavaScriptEnabled(true);
               settings.setDomStorageEnabled(true);
@@ -89,51 +139,109 @@ jobs:
               web.setWebViewClient(new WebViewClient(){
                 @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}
                 @Override public void onPageFinished(WebView v,String url){
-                  v.evaluateJavascript("window.download=function(name,content,type){LocalExport.save(name,content,type)}",null);
+                  v.evaluateJavascript("window.download=function(name,content,type){LocalExport.save(name,content,type)};refreshLock()",null);
                 }
               });
               web.setWebChromeClient(new WebChromeClient(){
                 @Override public boolean onShowFileChooser(WebView v,ValueCallback<Uri[]> callback,FileChooserParams params){
+                  if(!unlocked){callback.onReceiveValue(null);return true;}
                   if(picker!=null)picker.onReceiveValue(null);
-                  picker=callback;
-                  Intent intent=new Intent(Intent.ACTION_GET_CONTENT);
+                  picker=callback;cameraUri=null;cameraFile=null;
                   String[] types=params.getAcceptTypes();
-                  intent.setType(types!=null&&types.length==1&&!types[0].isEmpty()&&!types[0].startsWith(".")?types[0]:"*/*");
-                  intent.addCategory(Intent.CATEGORY_OPENABLE);
+                  String mime=types!=null&&types.length==1&&!types[0].isEmpty()&&!types[0].startsWith(".")?types[0]:"*/*";
+                  if(params.isCaptureEnabled()&&mime.startsWith("image/")){
+                    try{
+                      File dir=new File(getCacheDir(),"receipts");dir.mkdirs();
+                      cameraFile=File.createTempFile("receipt-", ".jpg",dir);
+                      cameraUri=FileProvider.getUriForFile(MainActivity.this,"com.ishaam.expense.receipts",cameraFile);
+                      Intent camera=new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                      camera.putExtra(MediaStore.EXTRA_OUTPUT,cameraUri);
+                      camera.setClipData(ClipData.newRawUri("receipt",cameraUri));
+                      camera.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                      startActivityForResult(camera,23);return true;
+                    }catch(Exception e){if(cameraFile!=null)cameraFile.delete();cameraFile=null;cameraUri=null;toast("Camera unavailable. Choose a photo instead.");}
+                  }
+                  Intent intent=new Intent(Intent.ACTION_GET_CONTENT);intent.setType(mime);intent.addCategory(Intent.CATEGORY_OPENABLE);
                   try{startActivityForResult(intent,21);}catch(Exception e){picker.onReceiveValue(null);picker=null;}
                   return true;
                 }
               });
               web.loadUrl("file:///android_asset/index.html");
             }
+            void authenticate(Runnable success){
+              if(authInProgress)return;
+              KeyguardManager kg=(KeyguardManager)getSystemService(Context.KEYGUARD_SERVICE);
+              if(kg==null||!kg.isDeviceSecure()){toast("Configure your phone screen lock in Android Settings first.");return;}
+              authInProgress=true;
+              if(Build.VERSION.SDK_INT>=30){
+                try{
+                  authCancel=new CancellationSignal();
+                  BiometricPrompt p=new BiometricPrompt.Builder(this)
+                    .setTitle("ISHAAM Expense Control")
+                    .setSubtitle("Confirm device identity")
+                    .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG|BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                    .build();
+                  p.authenticate(authCancel,getMainExecutor(),new BiometricPrompt.AuthenticationCallback(){
+                    @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r){authInProgress=false;authCancel=null;success.run();}
+                    @Override public void onAuthenticationError(int code,CharSequence text){authInProgress=false;authCancel=null;toast(text.toString());}
+                  });
+                  return;
+                }catch(Exception e){authCancel=null;}
+              }
+              try{Intent intent=kg.createConfirmDeviceCredentialIntent("ISHAAM Expense Control","Confirm your phone screen lock");if(intent==null)throw new Exception();pendingAuth=success;startActivityForResult(intent,24);}
+              catch(Exception e){authInProgress=false;pendingAuth=null;toast("Device authentication unavailable");}
+            }
+            @Override protected void onStop(){
+              super.onStop();
+              if(lockEnabled()&&!authInProgress)setGate(true);
+            }
+            @Override protected void onDestroy(){
+              if(authCancel!=null)authCancel.cancel();
+              if(picker!=null){picker.onReceiveValue(null);picker=null;}
+              super.onDestroy();
+            }
             class ExportBridge {
-              @JavascriptInterface public void save(String name,String content,String mime){
+              @JavascriptInterface public boolean lockEnabled(){return MainActivity.this.lockEnabled();}
+              @JavascriptInterface public void setLock(boolean enable){
                 runOnUiThread(()->{
-                  if(pendingText!=null)return;
-                  if(!"application/json".equals(mime)&&!"text/csv".equals(mime))return;
-                  pendingText=content;
-                  Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                  intent.setType(mime);
-                  intent.addCategory(Intent.CATEGORY_OPENABLE);
-                  intent.putExtra(Intent.EXTRA_TITLE,name.replaceAll("[^a-zA-Z0-9._-]","_"));
-                  try{startActivityForResult(intent,22);}catch(Exception e){pendingText=null;}
+                  if(!unlocked)return;
+                  authenticate(()->{getPreferences(MODE_PRIVATE).edit().putBoolean("lock",enable).apply();setGate(false);web.evaluateJavascript("refreshLock()",null);toast(enable?"App lock enabled":"App lock disabled");});
                 });
               }
+              @JavascriptInterface public void printReport(){
+                runOnUiThread(()->{if(!unlocked)return;try{PrintManager pm=(PrintManager)getSystemService(Context.PRINT_SERVICE);if(pm==null)throw new Exception();pm.print("ISHAAM Expense Report",web.createPrintDocumentAdapter("ISHAAM Expense Report"),new PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).build());}catch(Exception e){toast("Print service unavailable");}});
+              }
+              @JavascriptInterface public void save(String name,String content,String mime){
+                if(!"application/json".equals(mime)&&!"text/csv".equals(mime))return;
+                if(content==null||content.length()>20000000)return;
+                runOnUiThread(()->beginExport(name,content.getBytes(StandardCharsets.UTF_8),mime));
+              }
+              @JavascriptInterface public void saveBinary(String name,String content,String mime){
+                if(!"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".equals(mime)||content==null||content.length()>20000000)return;
+                try{byte[] bytes=Base64.decode(content,Base64.DEFAULT);runOnUiThread(()->beginExport(name,bytes,mime));}catch(Exception e){runOnUiThread(()->toast("Invalid export"));}
+              }
+            }
+            void beginExport(String name,byte[] bytes,String mime){
+              if(!unlocked||pendingBytes!=null)return;
+              pendingBytes=bytes;
+              Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.setType(mime);intent.addCategory(Intent.CATEGORY_OPENABLE);
+              intent.putExtra(Intent.EXTRA_TITLE,name.replaceAll("[^a-zA-Z0-9._-]","_"));
+              try{startActivityForResult(intent,22);}catch(Exception e){pendingBytes=null;toast("Export unavailable");}
             }
             @Override protected void onActivityResult(int request,int result,Intent intent){
               super.onActivityResult(request,result,intent);
-              if(request==21&&picker!=null){
-                picker.onReceiveValue(result==RESULT_OK&&intent!=null&&intent.getData()!=null?new Uri[]{intent.getData()}:null);
-                picker=null;
-              }else if(request==22){
-                if(result==RESULT_OK&&intent!=null&&intent.getData()!=null&&pendingText!=null){
-                  try(OutputStream out=getContentResolver().openOutputStream(intent.getData())){
-                    if(out==null)throw new Exception("No output stream");
-                    out.write(pendingText.getBytes(StandardCharsets.UTF_8));
-                    Toast.makeText(this,"Backup saved",Toast.LENGTH_SHORT).show();
-                  }catch(Exception e){Toast.makeText(this,"Export failed",Toast.LENGTH_SHORT).show();}
-                }
-                pendingText=null;
+              if(request==24){Runnable next=pendingAuth;pendingAuth=null;authInProgress=false;if(result==RESULT_OK&&next!=null)next.run();return;}
+              if(request==21&&picker!=null){picker.onReceiveValue(result==RESULT_OK&&intent!=null&&intent.getData()!=null?new Uri[]{intent.getData()}:null);picker=null;}
+              else if(request==23){
+                if(picker!=null){picker.onReceiveValue(result==RESULT_OK&&cameraUri!=null&&cameraFile!=null&&cameraFile.length()>0?new Uri[]{cameraUri}:null);picker=null;}
+                if(cameraUri!=null)revokeUriPermission(cameraUri,Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                if(result!=RESULT_OK&&cameraFile!=null)cameraFile.delete();
+                cameraUri=null;cameraFile=null;
+              }
+              else if(request==22){
+                if(result==RESULT_OK&&intent!=null&&intent.getData()!=null&&pendingBytes!=null){
+                  try(OutputStream out=getContentResolver().openOutputStream(intent.getData())){if(out==null)throw new Exception("No output stream");out.write(pendingBytes);toast("File saved");}catch(Exception e){toast("Export failed");}
+                }pendingBytes=null;
               }
             }
           }
@@ -142,6 +250,6 @@ jobs:
         run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: ISHAAM-Expense-Android
+          name: ISHAAM-Expense-V2-Android
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
