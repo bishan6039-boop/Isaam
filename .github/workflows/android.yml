@@ -36,8 +36,8 @@ jobs:
               applicationId 'com.ishaam.expense'
               minSdk 26
               targetSdk 34
-              versionCode 7
-              versionName '7.0'
+              versionCode 10
+              versionName '10.0'
             }
           }
           dependencies { implementation 'androidx.core:core:1.13.1' }
@@ -50,9 +50,12 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
             <uses-permission android:name="android.permission.USE_FINGERPRINT"/>
-            <application android:label="ISHAAM Absolute" android:icon="@drawable/logo" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false">
+            <application android:label="ISHAAM Eternity" android:icon="@drawable/logo" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false">
               <provider android:name="androidx.core.content.FileProvider" android:authorities="com.ishaam.expense.receipts" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/receipt_paths"/></provider>
+              <receiver android:name=".DailyReminder" android:exported="false"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter></receiver>
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
               </activity>
@@ -64,6 +67,18 @@ jobs:
             <path android:fillColor="#101617" android:pathData="M0,0H48V48H0Z"/>
             <path android:fillColor="#E4C58B" android:pathData="M8,8H40V10H8Z M8,38H40V40H8Z M15,14H33V17H26V31H33V34H15V31H22V17H15Z"/>
           </vector>
+          EOF
+          cat > app/src/main/java/com/ishaam/expense/DailyReminder.java <<'EOF'
+          package com.ishaam.expense;
+          import android.app.*;
+          import android.content.*;
+          import android.os.Build;
+          import java.util.Calendar;
+          public class DailyReminder extends BroadcastReceiver {
+            static PendingIntent alarm(Context c){return PendingIntent.getBroadcast(c,987,new Intent(c,DailyReminder.class).setAction("com.ishaam.expense.DAILY"),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);}
+            static void configure(Context c,boolean enable){c.getSharedPreferences("eternity_reminder",0).edit().putBoolean("enabled",enable).apply();AlarmManager a=(AlarmManager)c.getSystemService(Context.ALARM_SERVICE);if(a==null)return;if(!enable){a.cancel(alarm(c));return;}Calendar t=Calendar.getInstance();t.set(Calendar.HOUR_OF_DAY,9);t.set(Calendar.MINUTE,0);t.set(Calendar.SECOND,0);t.set(Calendar.MILLISECOND,0);if(t.getTimeInMillis()<=System.currentTimeMillis())t.add(Calendar.DATE,1);a.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,t.getTimeInMillis(),alarm(c));}
+            @Override public void onReceive(Context c,Intent i){if(!c.getSharedPreferences("eternity_reminder",0).getBoolean("enabled",false))return;if("com.ishaam.expense.DAILY".equals(i.getAction())){try{NotificationManager n=(NotificationManager)c.getSystemService(Context.NOTIFICATION_SERVICE);if(n!=null){n.createNotificationChannel(new NotificationChannel("eternity_daily","Financial review",NotificationManager.IMPORTANCE_DEFAULT));PendingIntent open=PendingIntent.getActivity(c,988,new Intent(c,MainActivity.class),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);n.notify(988,new Notification.Builder(c,"eternity_daily").setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("ISHAAM Eternity").setContentText("Your private daily financial review is ready.").setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(open).setAutoCancel(true).build());}}catch(SecurityException ignored){}}configure(c,true);}
+          }
           EOF
           cat > app/src/main/java/com/ishaam/expense/MainActivity.java <<'EOF'
           package com.ishaam.expense;
@@ -232,9 +247,10 @@ jobs:
                 .setKeySize(256).setRandomizedEncryptionRequired(true).build());
               return kg.generateKey();
             }
-            private synchronized String readEncryptedVault(){
+            private synchronized String readEncryptedVault(){return readVaultFile(vaultFile());}
+            private synchronized String readVaultFile(AtomicFile file){
               try{
-                AtomicFile file=vaultFile();File base=file.getBaseFile();
+                File base=file.getBaseFile();
                 if(!base.exists()&&!new File(base.getPath()+".bak").exists()&&!new File(base.getPath()+".new").exists())return "";
                 byte[] b=file.readFully();
                 if(b.length<29||b.length>MAX_VAULT_BYTES+64||b[0]!=1)throw new Exception("Invalid vault");
@@ -243,9 +259,10 @@ jobs:
                 return new String(c.doFinal(Arrays.copyOfRange(b,13,b.length)),StandardCharsets.UTF_8);
               }catch(Exception e){return "!ERROR";}
             }
-            private synchronized boolean writeEncryptedVault(String text){
+            private synchronized boolean writeEncryptedVault(String text){return writeVaultFile(vaultFile(),text);}
+            private synchronized boolean writeVaultFile(AtomicFile file,String text){
               if(text==null||text.length()>MAX_VAULT_BYTES)return false;
-              AtomicFile file=vaultFile();FileOutputStream out=null;
+              FileOutputStream out=null;
               try{
                 byte[] p=text.getBytes(StandardCharsets.UTF_8);if(p.length>MAX_VAULT_BYTES)return false;
                 Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,vaultKey(true));c.updateAAD(VAULT_AAD);
@@ -277,7 +294,13 @@ jobs:
                 Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.DECRYPT_MODE,backupKey(pass,salt),new GCMParameterSpec(128,iv));c.updateAAD(BACKUP_AAD);return new String(c.doFinal(enc),StandardCharsets.UTF_8);
               }catch(Exception e){return "";}
             }
+            private AtomicFile checkpointFile(int slot){return new AtomicFile(new File(getFilesDir(),"eternity-checkpoint-"+slot+".enc"));}
             class ExportBridge {
+              @JavascriptInterface public boolean makeCheckpoint(int slot){if(!unlocked||slot<1||slot>3)return false;String current=readEncryptedVault();return !current.isEmpty()&&!"!ERROR".equals(current)&&writeVaultFile(checkpointFile(slot),current);}
+              @JavascriptInterface public String readCheckpoint(int slot){return unlocked&&slot>=1&&slot<=3?readVaultFile(checkpointFile(slot)):"!ERROR";}
+              @JavascriptInterface public String checkpointInfo(){org.json.JSONArray a=new org.json.JSONArray();for(int i=1;i<=3;i++)a.put(unlocked?checkpointFile(i).getBaseFile().lastModified():0L);return a.toString();}
+
+              @JavascriptInterface public void setDailyReminder(boolean enable){runOnUiThread(()->{if(!unlocked)return;if(enable&&Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},99);return;}DailyReminder.configure(MainActivity.this,enable);toast(enable?"Daily reminder enabled":"Daily reminder disabled");});}
               @JavascriptInterface public String readVault(){return readEncryptedVault();}
               @JavascriptInterface public boolean writeVault(String text){return writeEncryptedVault(text);}
               @JavascriptInterface public String encryptBackup(String plain,String pass){return encryptPortable(plain,pass);}
@@ -310,6 +333,7 @@ jobs:
               intent.putExtra(Intent.EXTRA_TITLE,name.replaceAll("[^a-zA-Z0-9._-]","_"));
               try{startActivityForResult(intent,22);}catch(Exception e){pendingBytes=null;toast("Export unavailable");}
             }
+            @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){super.onRequestPermissionsResult(request,permissions,grants);if(request==99&&grants.length>0&&grants[0]==android.content.pm.PackageManager.PERMISSION_GRANTED){DailyReminder.configure(this,true);toast("Daily reminder enabled");}}
             @Override protected void onActivityResult(int request,int result,Intent intent){
               super.onActivityResult(request,result,intent);
               if(request==24){Runnable next=pendingAuth;pendingAuth=null;authInProgress=false;if(result==RESULT_OK&&next!=null)next.run();return;}
@@ -353,12 +377,27 @@ jobs:
           const mv=[{from:'a',to:'b',amount:2000,date:'2026-12-02'},{from:'',to:'a',amount:1000,date:'2026-12-03'},{from:'a',to:'b',amount:900,date:'2026-12-29'}];
           assert.strictEqual(balance(ac,mv,[{account:'a',date:'2026-12-03',total:500}], '2026-12-28'),8500);
           assert.strictEqual(balance(ac,mv,[],'2026-11-30'),null);
-          console.log('Absolute syntax, budget, scenario and account checks passed');
+          const allow=extract('etAllowance'),journal=extract('etJournalModel'),trial=extract('etTrial'),match=extract('etMatch'),index=extract('etPriceIndex');
+          assert.strictEqual(allow(100000,20000,30000,10).daily,5000);
+          assert.strictEqual(allow(10000,20000,30000,10).shortfall,40000);
+          assert.strictEqual(allow(10000,0,0,0),null);
+          const accounts=[{id:'a',name:'Bank',currency:'MVR',opening:10000,date:'2026-12-01'},{id:'b',name:'Cash',currency:'MVR',opening:0,date:'2026-12-01'}];
+          const j=journal(accounts,[{kind:'transfer',from:'a',to:'b',amount:2000,date:'2026-12-02',note:''}],[{account:'a',cat:'Food',date:'2026-12-03',total:500,name:'Meal'},{account:'',date:'2026-12-03',total:100,name:'Unassigned'}],'2026-12-28');
+          assert.strictEqual(j.length,3);
+          assert.strictEqual(trial(j,'MVR').reduce((s,x)=>s+x[1],0),0);
+          assert.strictEqual(trial(j,'MVR').find(x=>x[0]==='Account: Bank [a]')[1],7500);
+          const st=[{date:'2026-12-01',amount:100,note:'test'}];
+          assert.strictEqual(match(st,st)[0].state,'Possible match');
+          assert.strictEqual(match(st,[...st,...st])[0].state,'Ambiguous');
+          assert.strictEqual(match(st,[])[0].state,'Unmatched');
+          const idx=index([{date:'2026-11-01',item:1,name:'A',qty:2,price:100,total:200},{date:'2026-12-01',item:1,name:'A',qty:1,price:120,total:120}],'2026-11','2026-12');
+          assert.strictEqual(idx.index,120);
+          console.log('Eternity syntax and financial model tests passed');
           NODE
       - name: Compile and sign debug APK
         run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: ISHAAM-Absolute-V7-Android
+          name: ISHAAM-Eternity-V10-Android
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
