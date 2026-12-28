@@ -33,11 +33,11 @@ jobs:
             namespace 'com.ishaam.expense'
             compileSdk 35
             defaultConfig {
-              applicationId (project.hasProperty('recoveryInstall') ? 'com.ishaam.expense.unified.v120' : (project.hasProperty('sideBySide') ? 'com.ishaam.expense.eternity' : 'com.ishaam.expense'))
+              applicationId (project.hasProperty('recoveryInstall') ? 'com.ishaam.expense.unified.v121' : (project.hasProperty('sideBySide') ? 'com.ishaam.expense.eternity' : 'com.ishaam.expense'))
               minSdk 26
               targetSdk 34
-              versionCode (project.hasProperty('recoveryInstall') ? 15 : 11)
-              versionName (project.hasProperty('recoveryInstall') ? '12.0' : '10.1')
+              versionCode (project.hasProperty('recoveryInstall') ? 16 : 11)
+              versionName (project.hasProperty('recoveryInstall') ? '12.1' : '10.1')
             }
           }
           dependencies { implementation 'androidx.core:core:1.13.1' }
@@ -429,7 +429,19 @@ jobs:
           const linked={absolute:{accounts,moves:[{id:'move1',kind:'outflow',purpose:'debt',from:'a',amount:3000,principal:2500,fee:500,date:'2026-12-04'}]},finance:{debts:[{payments:[{moveId:'move1',amount:2500,fee:500,date:'2026-12-04'}]}]}};
           assert.strictEqual(uv(linked),true);
           assert.strictEqual(uv({...linked,finance:{debts:[]}}),false);
-          console.log('Unified finance model tests passed');
+          const cb=extract('chBuckets');
+          assert.strictEqual(cb('week','2026-12-28').at(-1).start,'2026-12-28');
+          assert.strictEqual(cb('week','2026-12-28').at(-1).partial,true);
+          assert.strictEqual(cb('month','2024-02-29').at(-1).fullEnd,'2024-02-29');
+          assert.strictEqual(cb('year','2026-12-28').length,5);
+          const cm=vm.runInNewContext('('+script.split('\n').find(l=>l.startsWith('function chModel('))+')',{abBalance:balance,uRole:extract('uRole'),mibTotals:mib});
+          const cr=cm({absolute:{accounts,moves:[{kind:'transfer',from:'a',to:'b',amount:2000,date:'2026-12-28'}]},tx:[{account:'a',date:'2026-12-28',total:500},{account:'',date:'2026-12-28',total:100}]},cb('day','2026-12-28'),'MVR','').at(-1);
+          assert.strictEqual(cr.net,-500);
+          assert.strictEqual(cr.allPurchase,600);
+          assert.strictEqual(cr.balance,9500);
+          const single=cm({absolute:{accounts,moves:[{kind:'transfer',from:'a',to:'b',amount:2000,date:'2026-12-28'}]},tx:[]},cb('day','2026-12-28'),'MVR','a').at(-1);
+          assert.strictEqual(single.net,-2000);
+          console.log('Unified finance and analytics model tests passed');
           NODE
       - name: Compile and sign debug APK
         run: gradle --no-daemon :app:assembleDebug
@@ -464,17 +476,17 @@ jobs:
           export KS_PASS="$(openssl rand -hex 24)"
           keytool -genkeypair -keystore "$KS" -storepass "$KS_PASS" -keypass "$KS_PASS" -alias recovery -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Ishaam Eternity Unified"
           "$BT/zipalign" -P 16 -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/recovery-aligned.apk"
-          "$BT/apksigner" sign --ks "$KS" --ks-pass env:KS_PASS --key-pass env:KS_PASS --ks-key-alias recovery --v2-signing-enabled true --v3-signing-enabled true --out dist/ISHAAM-Eternity-Unified-V12.0.apk "$RUNNER_TEMP/recovery-aligned.apk"
-          "$BT/apksigner" verify --verbose --print-certs dist/ISHAAM-Eternity-Unified-V12.0.apk
-          "$BT/zipalign" -c -P 16 4 dist/ISHAAM-Eternity-Unified-V12.0.apk
-          "$BT/aapt" dump badging dist/ISHAAM-Eternity-Unified-V12.0.apk | tee "$RUNNER_TEMP/recovery-badging.txt"
-          grep "package: name='com.ishaam.expense.unified.v120'" "$RUNNER_TEMP/recovery-badging.txt"
+          "$BT/apksigner" sign --ks "$KS" --ks-pass env:KS_PASS --key-pass env:KS_PASS --ks-key-alias recovery --v2-signing-enabled true --v3-signing-enabled true --out dist/ISHAAM-Eternity-Unified-V12.1.apk "$RUNNER_TEMP/recovery-aligned.apk"
+          "$BT/apksigner" verify --verbose --print-certs dist/ISHAAM-Eternity-Unified-V12.1.apk
+          "$BT/zipalign" -c -P 16 4 dist/ISHAAM-Eternity-Unified-V12.1.apk
+          "$BT/aapt" dump badging dist/ISHAAM-Eternity-Unified-V12.1.apk | tee "$RUNNER_TEMP/recovery-badging.txt"
+          grep "package: name='com.ishaam.expense.unified.v121'" "$RUNNER_TEMP/recovery-badging.txt"
           if grep -q 'application-debuggable' "$RUNNER_TEMP/recovery-badging.txt"; then exit 1; fi
           rm -f "$KS"
       - uses: actions/upload-artifact@v4
         with:
-          name: ISHAAM-Eternity-Unified-V12.0
-          path: dist/ISHAAM-Eternity-Unified-V12.0.apk
+          name: ISHAAM-Eternity-Unified-V12.1
+          path: dist/ISHAAM-Eternity-Unified-V12.1.apk
           if-no-files-found: error
       - name: Enable KVM for emulator
         run: |
@@ -488,7 +500,7 @@ jobs:
           target: google_apis
           arch: x86_64
           script: |
-            adb install dist/ISHAAM-Eternity-Unified-V12.0.apk
-            adb shell pm path com.ishaam.expense.unified.v120
-            adb shell am start -W -n com.ishaam.expense.unified.v120/com.ishaam.expense.MainActivity
-            adb shell pidof com.ishaam.expense.unified.v120
+            adb install dist/ISHAAM-Eternity-Unified-V12.1.apk
+            adb shell pm path com.ishaam.expense.unified.v121
+            adb shell am start -W -n com.ishaam.expense.unified.v121/com.ishaam.expense.MainActivity
+            adb shell pidof com.ishaam.expense.unified.v121
