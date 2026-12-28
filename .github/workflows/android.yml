@@ -36,8 +36,8 @@ jobs:
               applicationId 'com.ishaam.expense'
               minSdk 26
               targetSdk 34
-              versionCode 2
-              versionName '2.0'
+              versionCode 3
+              versionName '3.0'
             }
           }
           dependencies { implementation 'androidx.core:core:1.13.1' }
@@ -88,6 +88,22 @@ jobs:
           import android.webkit.*;
           import android.widget.*;
           import androidx.core.content.FileProvider;
+          import android.util.AtomicFile;
+          import android.security.keystore.KeyGenParameterSpec;
+          import android.security.keystore.KeyProperties;
+          import java.io.FileOutputStream;
+          import java.nio.ByteBuffer;
+          import java.security.KeyStore;
+          import java.security.SecureRandom;
+          import java.util.Arrays;
+          import javax.crypto.Cipher;
+          import javax.crypto.KeyGenerator;
+          import javax.crypto.SecretKey;
+          import javax.crypto.SecretKeyFactory;
+          import javax.crypto.spec.GCMParameterSpec;
+          import javax.crypto.spec.PBEKeySpec;
+          import javax.crypto.spec.SecretKeySpec;
+          import org.json.JSONObject;
           import java.io.File;
           import java.io.OutputStream;
           import java.nio.charset.StandardCharsets;
@@ -200,7 +216,73 @@ jobs:
               if(picker!=null){picker.onReceiveValue(null);picker=null;}
               super.onDestroy();
             }
+            private static final String VAULT_ALIAS="ishaam_expense_aes_v3";
+            private static final int MAX_VAULT_BYTES=12000000;
+            private static final int KDF_ROUNDS=600000;
+            private static final byte[] VAULT_AAD="ISHAAM-VAULT-1".getBytes(StandardCharsets.UTF_8);
+            private static final byte[] BACKUP_AAD="ISHAAM-ENCRYPTED-1".getBytes(StandardCharsets.UTF_8);
+            private AtomicFile vaultFile(){return new AtomicFile(new File(getFilesDir(),"expense-vault.v3"));}
+            private SecretKey vaultKey(boolean create)throws Exception{
+              KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
+              if(ks.containsAlias(VAULT_ALIAS))return (SecretKey)ks.getKey(VAULT_ALIAS,null);
+              if(!create)throw new Exception("Missing vault key");
+              KeyGenerator kg=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore");
+              kg.init(new KeyGenParameterSpec.Builder(VAULT_ALIAS,KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256).setRandomizedEncryptionRequired(true).build());
+              return kg.generateKey();
+            }
+            private synchronized String readEncryptedVault(){
+              try{
+                AtomicFile file=vaultFile();File base=file.getBaseFile();
+                if(!base.exists()&&!new File(base.getPath()+".bak").exists()&&!new File(base.getPath()+".new").exists())return "";
+                byte[] b=file.readFully();
+                if(b.length<29||b.length>MAX_VAULT_BYTES+64||b[0]!=1)throw new Exception("Invalid vault");
+                Cipher c=Cipher.getInstance("AES/GCM/NoPadding");
+                c.init(Cipher.DECRYPT_MODE,vaultKey(false),new GCMParameterSpec(128,Arrays.copyOfRange(b,1,13)));c.updateAAD(VAULT_AAD);
+                return new String(c.doFinal(Arrays.copyOfRange(b,13,b.length)),StandardCharsets.UTF_8);
+              }catch(Exception e){return "!ERROR";}
+            }
+            private synchronized boolean writeEncryptedVault(String text){
+              if(text==null||text.length()>MAX_VAULT_BYTES)return false;
+              AtomicFile file=vaultFile();FileOutputStream out=null;
+              try{
+                byte[] p=text.getBytes(StandardCharsets.UTF_8);if(p.length>MAX_VAULT_BYTES)return false;
+                Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,vaultKey(true));c.updateAAD(VAULT_AAD);
+                byte[] iv=c.getIV(),enc=c.doFinal(p);if(iv.length!=12)return false;
+                out=file.startWrite();out.write(1);out.write(iv);out.write(enc);file.finishWrite(out);return true;
+              }catch(Exception e){if(out!=null)file.failWrite(out);return false;}
+            }
+            private SecretKey backupKey(String pass,byte[] salt)throws Exception{
+              char[] chars=pass.toCharArray();PBEKeySpec spec=new PBEKeySpec(chars,salt,KDF_ROUNDS,256);
+              try{return new SecretKeySpec(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded(),"AES");}
+              finally{Arrays.fill(chars,'\0');spec.clearPassword();}
+            }
+            private String encryptPortable(String plain,String pass){
+              try{
+                if(plain==null||pass==null||pass.length()<10||pass.length()>1024||plain.length()>MAX_VAULT_BYTES)return "";
+                byte[] bytes=plain.getBytes(StandardCharsets.UTF_8);if(bytes.length>MAX_VAULT_BYTES)return "";
+                SecureRandom rand=new SecureRandom();byte[] salt=new byte[16],iv=new byte[12];rand.nextBytes(salt);rand.nextBytes(iv);
+                Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,backupKey(pass,salt),new GCMParameterSpec(128,iv));c.updateAAD(BACKUP_AAD);
+                JSONObject j=new JSONObject();j.put("format","ISHAAM-ENCRYPTED-1");j.put("iterations",KDF_ROUNDS);
+                j.put("salt",Base64.encodeToString(salt,Base64.NO_WRAP));j.put("iv",Base64.encodeToString(iv,Base64.NO_WRAP));j.put("ciphertext",Base64.encodeToString(c.doFinal(bytes),Base64.NO_WRAP));return j.toString();
+              }catch(Exception e){return "";}
+            }
+            private String decryptPortable(String envelope,String pass){
+              try{
+                if(envelope==null||pass==null||pass.length()>1024||envelope.length()>20000000)return "";
+                JSONObject j=new JSONObject(envelope);if(!"ISHAAM-ENCRYPTED-1".equals(j.getString("format"))||j.getInt("iterations")!=KDF_ROUNDS)return "";
+                byte[] salt=Base64.decode(j.getString("salt"),Base64.DEFAULT),iv=Base64.decode(j.getString("iv"),Base64.DEFAULT),enc=Base64.decode(j.getString("ciphertext"),Base64.DEFAULT);
+                if(salt.length!=16||iv.length!=12||enc.length<16||enc.length>MAX_VAULT_BYTES+16)return "";
+                Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.DECRYPT_MODE,backupKey(pass,salt),new GCMParameterSpec(128,iv));c.updateAAD(BACKUP_AAD);return new String(c.doFinal(enc),StandardCharsets.UTF_8);
+              }catch(Exception e){return "";}
+            }
             class ExportBridge {
+              @JavascriptInterface public String readVault(){return readEncryptedVault();}
+              @JavascriptInterface public boolean writeVault(String text){return writeEncryptedVault(text);}
+              @JavascriptInterface public String encryptBackup(String plain,String pass){return encryptPortable(plain,pass);}
+              @JavascriptInterface public String decryptBackup(String envelope,String pass){return decryptPortable(envelope,pass);}
+              @JavascriptInterface public void clearReceiptCache(){File dir=new File(getCacheDir(),"receipts");File[] files=dir.listFiles();if(files!=null)for(File f:files)f.delete();}
               @JavascriptInterface public boolean lockEnabled(){return MainActivity.this.lockEnabled();}
               @JavascriptInterface public void setLock(boolean enable){
                 runOnUiThread(()->{
@@ -250,6 +332,6 @@ jobs:
         run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: ISHAAM-Expense-V2-Android
+          name: ISHAAM-Expense-V3-Android
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
