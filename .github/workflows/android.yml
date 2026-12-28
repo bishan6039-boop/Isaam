@@ -33,11 +33,11 @@ jobs:
             namespace 'com.ishaam.expense'
             compileSdk 35
             defaultConfig {
-              applicationId (project.hasProperty('recoveryInstall') ? 'com.ishaam.expense.recovery.v102' : (project.hasProperty('sideBySide') ? 'com.ishaam.expense.eternity' : 'com.ishaam.expense'))
+              applicationId (project.hasProperty('recoveryInstall') ? 'com.ishaam.expense.zenith.v110' : (project.hasProperty('sideBySide') ? 'com.ishaam.expense.eternity' : 'com.ishaam.expense'))
               minSdk 26
               targetSdk 34
-              versionCode (project.hasProperty('recoveryInstall') ? 12 : 11)
-              versionName (project.hasProperty('recoveryInstall') ? '10.2' : '10.1')
+              versionCode (project.hasProperty('recoveryInstall') ? 13 : 11)
+              versionName (project.hasProperty('recoveryInstall') ? '11.0' : '10.1')
             }
           }
           dependencies { implementation 'androidx.core:core:1.13.1' }
@@ -392,7 +392,22 @@ jobs:
           assert.strictEqual(match(st,[])[0].state,'Unmatched');
           const idx=index([{date:'2026-11-01',item:1,name:'A',qty:2,price:100,total:200},{date:'2026-12-01',item:1,name:'A',qty:1,price:120,total:120}],'2026-11','2026-12');
           assert.strictEqual(idx.index,120);
-          console.log('Eternity syntax and financial model tests passed');
+          const zd=extract('zDebtModel'),zg=extract('zGoalModel'),zr=extract('zRiskModel'),zf=extract('zFlow'),zb=extract('zBillModel');
+          assert.strictEqual(zd(120000,0,10000,0).months,12);
+          assert.strictEqual(zd(120000,0,10000,10000).months,6);
+          assert.strictEqual(zd(100000,12,1000,0),null);
+          assert.strictEqual(zg(100000,20000,5000,8).needed,10000);
+          assert.strictEqual(zg(100000,20000,5000,8).shortfall,40000);
+          assert.strictEqual(zr(100000,100000,100000,50,10,2).ending,-20000);
+          const flow=zf(accounts,[{kind:'income',to:'a',amount:1000,date:'2026-12-02'},{kind:'transfer',from:'a',to:'b',amount:2000,date:'2026-12-02'}],[{account:'a',total:500,date:'2026-12-03'},{account:'',total:250,date:'2026-12-03'}],'2026-12-01','2026-12-28','MVR');
+          assert.strictEqual(flow.net,500);
+          assert.strictEqual(flow.unlinked,250);
+          assert.strictEqual(flow.transfer,2000);
+          const billRows=zb([{name:'Rent',amount:100,due:'2026-01-31',repeat:'monthly',done:false}],'2026-02-01','2026-03-31');
+          assert.strictEqual(billRows.length,3);
+          assert.strictEqual(billRows[1].date,'2026-02-28');
+          assert.strictEqual(billRows[2].date,'2026-03-31');
+          console.log('Zenith financial model tests passed');
           NODE
       - name: Compile and sign debug APK
         run: gradle --no-daemon :app:assembleDebug
@@ -419,25 +434,25 @@ jobs:
       - name: Build clean non-debug recovery APK
         run: |
           set -euo pipefail
-          sed -i 's/android:label="ISHAAM Eternity Independent"/android:label="ISHAAM Eternity Recovery"/' app/src/main/AndroidManifest.xml
+          sed -i 's/android:label="ISHAAM Eternity Independent"/android:label="ISHAAM Eternity Zenith"/' app/src/main/AndroidManifest.xml
           gradle --no-daemon :app:assembleRelease -PrecoveryInstall=true
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           BT=$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           KS="$RUNNER_TEMP/ishaam-recovery.jks"
           export KS_PASS="$(openssl rand -hex 24)"
-          keytool -genkeypair -keystore "$KS" -storepass "$KS_PASS" -keypass "$KS_PASS" -alias recovery -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Ishaam Eternity Recovery"
+          keytool -genkeypair -keystore "$KS" -storepass "$KS_PASS" -keypass "$KS_PASS" -alias recovery -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Ishaam Eternity Zenith"
           "$BT/zipalign" -P 16 -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/recovery-aligned.apk"
-          "$BT/apksigner" sign --ks "$KS" --ks-pass env:KS_PASS --key-pass env:KS_PASS --ks-key-alias recovery --v2-signing-enabled true --v3-signing-enabled true --out dist/ISHAAM-Eternity-Recovery-V10.2.apk "$RUNNER_TEMP/recovery-aligned.apk"
-          "$BT/apksigner" verify --verbose --print-certs dist/ISHAAM-Eternity-Recovery-V10.2.apk
-          "$BT/zipalign" -c -P 16 4 dist/ISHAAM-Eternity-Recovery-V10.2.apk
-          "$BT/aapt" dump badging dist/ISHAAM-Eternity-Recovery-V10.2.apk | tee "$RUNNER_TEMP/recovery-badging.txt"
-          grep "package: name='com.ishaam.expense.recovery.v102'" "$RUNNER_TEMP/recovery-badging.txt"
+          "$BT/apksigner" sign --ks "$KS" --ks-pass env:KS_PASS --key-pass env:KS_PASS --ks-key-alias recovery --v2-signing-enabled true --v3-signing-enabled true --out dist/ISHAAM-Eternity-Zenith-V11.0.apk "$RUNNER_TEMP/recovery-aligned.apk"
+          "$BT/apksigner" verify --verbose --print-certs dist/ISHAAM-Eternity-Zenith-V11.0.apk
+          "$BT/zipalign" -c -P 16 4 dist/ISHAAM-Eternity-Zenith-V11.0.apk
+          "$BT/aapt" dump badging dist/ISHAAM-Eternity-Zenith-V11.0.apk | tee "$RUNNER_TEMP/recovery-badging.txt"
+          grep "package: name='com.ishaam.expense.zenith.v110'" "$RUNNER_TEMP/recovery-badging.txt"
           if grep -q 'application-debuggable' "$RUNNER_TEMP/recovery-badging.txt"; then exit 1; fi
           rm -f "$KS"
       - uses: actions/upload-artifact@v4
         with:
-          name: ISHAAM-Eternity-Recovery-V10.2
-          path: dist/ISHAAM-Eternity-Recovery-V10.2.apk
+          name: ISHAAM-Eternity-Zenith-V11.0
+          path: dist/ISHAAM-Eternity-Zenith-V11.0.apk
           if-no-files-found: error
       - name: Enable KVM for emulator
         run: |
@@ -451,7 +466,7 @@ jobs:
           target: google_apis
           arch: x86_64
           script: |
-            adb install dist/ISHAAM-Eternity-Recovery-V10.2.apk
-            adb shell pm path com.ishaam.expense.recovery.v102
-            adb shell am start -W -n com.ishaam.expense.recovery.v102/com.ishaam.expense.MainActivity
-            adb shell pidof com.ishaam.expense.recovery.v102
+            adb install dist/ISHAAM-Eternity-Zenith-V11.0.apk
+            adb shell pm path com.ishaam.expense.zenith.v110
+            adb shell am start -W -n com.ishaam.expense.zenith.v110/com.ishaam.expense.MainActivity
+            adb shell pidof com.ishaam.expense.zenith.v110
